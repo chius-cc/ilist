@@ -8,7 +8,7 @@
 
 面向 Cloudflare Workers 的自托管文件索引与管理器。
 
-[![Release](https://img.shields.io/badge/release-v0.2.1-2ea44f?logo=github)](https://github.com/chius-cc/ilist/releases)
+[![Release](https://img.shields.io/badge/release-v0.3.0-2ea44f?logo=github)](https://github.com/chius-cc/ilist/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/chius-cc/ilist/actions/workflows/ci.yml/badge.svg)](https://github.com/chius-cc/ilist/actions)
 ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-f38020?logo=cloudflare&logoColor=white)
@@ -19,7 +19,7 @@
 
 </div>
 
-> [v0.2.1](docs/releases/v0.2.1.md) 增加按挂载保存的 OAuth 凭据、可选的 OneDrive 根文件夹、iList 产品名，以及资源管理器界面修复。升级前请阅读[发布指南](docs/releases/v0.2.1.md)。v0.1.8 安全加固仍然必需，见 [v0.1.8](docs/releases/v0.1.8.md)。
+> [v0.3.0](docs/releases/v0.3.0.md) 新增 OpenList / iList 双向互通挂载（`openlist` 驱动与支持跨站预览的 OpenList V3 兼容 API）、富媒体在线预览、Swiss Paper UI 改版以及安全与性能优化。升级前请阅读[发布指南](docs/releases/v0.3.0.md)。v0.1.8 安全加固仍然必需，见 [v0.1.8](docs/releases/v0.1.8.md)。
 
 ## 功能
 

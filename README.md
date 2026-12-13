@@ -8,7 +8,7 @@
 
 Self-hosted file index and manager for Cloudflare Workers.
 
-[![Release](https://img.shields.io/badge/release-v0.2.1-2ea44f?logo=github)](https://github.com/chius-cc/ilist/releases)
+[![Release](https://img.shields.io/badge/release-v0.3.0-2ea44f?logo=github)](https://github.com/chius-cc/ilist/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/chius-cc/ilist/actions/workflows/ci.yml/badge.svg)](https://github.com/chius-cc/ilist/actions)
 ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-f38020?logo=cloudflare&logoColor=white)
@@ -19,7 +19,7 @@ Self-hosted file index and manager for Cloudflare Workers.
 
 </div>
 
-> [v0.2.1](docs/releases/v0.2.1.md) adds per-mount OAuth credentials, an optional OneDrive root folder, the iList product name, and explorer chrome fixes. Read the [release guide](docs/releases/v0.2.1.md) before upgrading. v0.1.8 security hardening remains required; see [v0.1.8](docs/releases/v0.1.8.md).
+> [v0.3.0](docs/releases/v0.3.0.md) adds bidirectional OpenList / iList mounting (`openlist` driver and OpenList V3 compat API with cross-origin raw previews), rich inline previews, the Swiss Paper UI redesign, and security and performance hardening. Read the [release guide](docs/releases/v0.3.0.md) before upgrading. v0.1.8 security hardening remains required; see [v0.1.8](docs/releases/v0.1.8.md).
 
 ## Features
 
