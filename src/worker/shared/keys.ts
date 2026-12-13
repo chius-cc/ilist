@@ -1,7 +1,14 @@
 import { base64ToBytes } from './encoding';
 
 export type CredentialDomain = 'storage-credentials' | 'oauth-states' | 'upload-sessions';
-export type SessionSecretDomain = 'admin-session' | 'rate-limit' | 'share-auth' | 'share-item' | 'onedrive-upload';
+export type SessionSecretDomain =
+  | 'admin-session'
+  | 'rate-limit'
+  | 'share-auth'
+  | 'share-item'
+  | 'onedrive-upload'
+  | 'openlist-api-token'
+  | 'file-download-sign';
 
 const encoder = new TextEncoder();
 const HKDF_SALT = encoder.encode('ilist-hkdf-v2');

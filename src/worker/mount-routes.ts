@@ -10,6 +10,9 @@ import {
   putCredentials,
   type StorageCredentials,
 } from './credentials';
+import { validateRemoteUrl } from './drivers/openlist/client';
+import { normalizeOpenListRootPath } from './drivers/openlist/driver';
+import type { OpenListMountConfig } from './drivers/openlist/types';
 import { createDriver } from './drivers/registry';
 import { fail, HttpError, noContent, ok, readJson } from './http';
 import {
@@ -55,7 +58,7 @@ interface S3Credentials extends StorageCredentials {
   secretAccessKey: string;
 }
 
-const MOUNT_DRIVER_TYPES = new Set<MountDriverType>(['s3', 'onedrive', 'google', 'dropbox']);
+const MOUNT_DRIVER_TYPES = new Set<MountDriverType>(['s3', 'onedrive', 'google', 'dropbox', 'openlist']);
 const RETIRED_DRIVERS = new Set<MountDriverType>(['pikpak', 'native-r2']);
 const OAUTH_DRIVERS = new Set<MountDriverType>(['onedrive', 'google', 'dropbox']);
 const S3_REGION_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -168,8 +171,23 @@ function validateS3Config(value: unknown, env: Env): S3Config {
   return { endpoint, region, bucket, ...(rootPrefix === undefined ? {} : { rootPrefix }), addressingMode: value.addressingMode };
 }
 
+function validateOpenListConfig(value: unknown, env: Env): OpenListMountConfig {
+  if (!isRecord(value)) invalidRequest('INVALID_MOUNT_CONFIG', 'OpenList configuration is invalid');
+  assertOnlyKeys(value, ['endpoint', 'rootPath', 'downloadMode'], 'INVALID_MOUNT_CONFIG');
+  const rawEndpoint = requiredString(value.endpoint, 'INVALID_MOUNT_CONFIG').trim();
+  const parsedEndpoint = validateRemoteUrl(rawEndpoint, env, { allowQuery: false, rejectSelfOrigin: true });
+  const endpoint = `${parsedEndpoint.origin}${parsedEndpoint.pathname.replace(/\/+$/, '')}`;
+  const rootPath = value.rootPath === undefined ? '/' : normalizeOpenListRootPath(value.rootPath);
+  const rawMode = value.downloadMode === undefined ? 'redirect' : value.downloadMode;
+  if (rawMode !== 'redirect' && rawMode !== 'proxy') {
+    invalidRequest('INVALID_MOUNT_CONFIG', 'OpenList download mode is invalid');
+  }
+  return { endpoint, rootPath, downloadMode: rawMode };
+}
+
 function validateConfig(driver: MountDriverType, value: unknown, env: Env): Record<string, unknown> {
   if (driver === 's3') return validateS3Config(value, env);
+  if (driver === 'openlist') return validateOpenListConfig(value, env);
   if (!isRecord(value) || Object.keys(value).length !== 0) {
     invalidRequest('INVALID_MOUNT_CONFIG', 'Mount configuration is invalid');
   }
@@ -177,6 +195,14 @@ function validateConfig(driver: MountDriverType, value: unknown, env: Env): Reco
 }
 
 function sanitizedConfig(mount: Mount): Record<string, unknown> {
+  if (mount.driverType === 'openlist' && isRecord(mount.config)) {
+    const config = mount.config;
+    const result: Record<string, unknown> = {};
+    for (const key of ['endpoint', 'rootPath', 'downloadMode']) {
+      if (typeof config[key] === 'string') result[key] = config[key];
+    }
+    return result;
+  }
   if (mount.driverType !== 's3' || !isRecord(mount.config)) return {};
   const config = mount.config;
   const result: Record<string, unknown> = {};
@@ -210,6 +236,21 @@ async function credentialStatus(env: Env, mount: Mount): Promise<CredentialStatu
     };
   }
   const provider = providerSecrets(credentials);
+  if (mount.driverType === 'openlist') {
+    const hasAuth = (typeof provider.username === 'string' && Boolean(provider.username))
+      || (typeof provider.token === 'string' && Boolean(provider.token));
+    return {
+      appConfigured: true,
+      connected: true,
+      source: hasAuth ? 'mount' : 'none',
+      fields: {
+        usernameConfigured: typeof provider.username === 'string' && Boolean(provider.username),
+        passwordConfigured: typeof provider.password === 'string' && Boolean(provider.password),
+        tokenConfigured: typeof provider.token === 'string' && Boolean(provider.token),
+        metaPasswordConfigured: typeof provider.metaPassword === 'string' && Boolean(provider.metaPassword),
+      },
+    };
+  }
   if (mount.driverType === 's3') {
     const configured = typeof provider.accessKeyId === 'string' && typeof provider.secretAccessKey === 'string';
     return { appConfigured: configured, connected: configured, source: configured ? 'mount' : 'none', fields: {
@@ -275,6 +316,74 @@ function mergeOAuthCredentials(value: unknown, existing: StorageCredentials | nu
   return next;
 }
 
+function mergeOpenListCredentials(
+  value: unknown,
+  existing: StorageCredentials | null,
+): StorageCredentials | null {
+  if (!isRecord(value)) invalidRequest('INVALID_MOUNT_CREDENTIALS', 'OpenList credentials are invalid');
+  assertOnlyKeys(value, ['username', 'password', 'token', 'metaPassword'], 'INVALID_MOUNT_CREDENTIALS');
+  for (const key of ['username', 'password', 'token', 'metaPassword'] as const) {
+    const field = value[key];
+    if (field !== undefined && (typeof field !== 'string' || field.length > 8192)) {
+      invalidRequest('INVALID_MOUNT_CREDENTIALS', 'OpenList credentials are invalid');
+    }
+  }
+
+  const priorProvider = providerSecrets(existing);
+  const priorUsername = typeof priorProvider.username === 'string' ? priorProvider.username : undefined;
+  const priorPassword = typeof priorProvider.password === 'string' ? priorProvider.password : undefined;
+  const priorToken = typeof priorProvider.token === 'string' ? priorProvider.token : undefined;
+  const priorMetaPassword = typeof priorProvider.metaPassword === 'string' ? priorProvider.metaPassword : undefined;
+
+  let username: string | undefined;
+  if (value.username === undefined) {
+    username = priorUsername;
+  } else {
+    const trimmed = (value.username as string).trim();
+    username = trimmed ? trimmed : undefined;
+  }
+
+  const usernameCleared = value.username !== undefined && username === undefined && Boolean(priorUsername);
+  const password = value.password === undefined || value.password === ''
+    ? (usernameCleared ? undefined : priorPassword)
+    : (value.password as string);
+
+  let token: string | undefined;
+  if (value.token === undefined || value.token === '') {
+    token = priorToken;
+  } else {
+    const trimmed = (value.token as string).trim();
+    token = trimmed ? trimmed : undefined;
+  }
+
+  const metaPassword = value.metaPassword === undefined || value.metaPassword === ''
+    ? priorMetaPassword
+    : (value.metaPassword as string);
+
+  const provider: Record<string, string> = {};
+  if (username) provider.username = username;
+  if (password) provider.password = password;
+  if (token) provider.token = token;
+  if (metaPassword) provider.metaPassword = metaPassword;
+
+  if (Object.keys(provider).length === 0) {
+    return null;
+  }
+
+  const authChanged = provider.username !== priorUsername
+    || provider.password !== priorPassword
+    || provider.token !== priorToken;
+
+  const next: StorageCredentials = { ...(existing ?? {}), provider };
+  if (authChanged) {
+    delete next.auth;
+  } else {
+    const auth = authorizationSecrets(existing);
+    if (Object.keys(auth).length > 0) next.auth = auth;
+  }
+  return next;
+}
+
 async function credentialsForUpdate(
   _env: Env,
   driver: MountDriverType,
@@ -291,6 +400,9 @@ async function credentialsForUpdate(
     delete next.accessKeyId;
     delete next.secretAccessKey;
     return next;
+  }
+  if (driver === 'openlist') {
+    return mergeOpenListCredentials(rawCredentials, prior);
   }
   if (OAUTH_DRIVERS.has(driver)) return mergeOAuthCredentials(rawCredentials, prior);
   invalidRequest('INVALID_MOUNT_CREDENTIALS', 'Credentials are not supported by this provider');

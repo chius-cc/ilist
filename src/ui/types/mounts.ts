@@ -1,5 +1,13 @@
 // `pikpak` is retained only for displaying and deleting legacy rows after the driver removal.
-export type MountDriverType = 's3' | 'onedrive' | 'google' | 'dropbox' | 'pikpak' | 'native-r2';
+export type MountDriverType = 's3' | 'onedrive' | 'google' | 'dropbox' | 'openlist' | 'pikpak' | 'native-r2';
+
+export type OpenListDownloadMode = 'redirect' | 'proxy';
+
+export interface OpenListMountConfig {
+  endpoint: string;
+  rootPath?: string;
+  downloadMode: OpenListDownloadMode;
+}
 
 export interface MountCredentialStatus {
   appConfigured: boolean;
@@ -70,4 +78,21 @@ export interface DropboxMountInput extends BaseMountInput {
   credentials?: { clientId?: string; clientSecret?: string };
 }
 
-export type MountInput = S3MountInput | OneDriveMountInput | GoogleMountInput | DropboxMountInput;
+export interface OpenListMountInput extends BaseMountInput {
+  driverType: 'openlist';
+  provider: string;
+  config: OpenListMountConfig;
+  credentials?: {
+    username?: string;
+    password?: string;
+    token?: string;
+    metaPassword?: string;
+  };
+}
+
+export type MountInput =
+  | S3MountInput
+  | OneDriveMountInput
+  | GoogleMountInput
+  | DropboxMountInput
+  | OpenListMountInput;

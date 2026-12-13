@@ -523,4 +523,116 @@ describe('MountManager', () => {
     expect(await screen.findByText('存储操作失败。')).toBeVisible();
     expect(screen.queryByText(/Raw mount/)).not.toBeInTheDocument();
   });
+
+  it('creates an OpenList / iList mount with default 302 redirect mode and supports editing', async () => {
+    let submitted: Record<string, unknown> | null = null;
+    const savedOpenListMount = {
+      ...savedMount,
+      id: 'openlist-1',
+      name: 'Friend List',
+      mountPath: '/friend',
+      driverType: 'openlist',
+      provider: 'ilist',
+      config: { endpoint: 'https://friend.example.com', rootPath: '/pub', downloadMode: 'redirect' },
+      connected: true,
+      credentialStatus: {
+        appConfigured: true,
+        connected: true,
+        source: 'mount',
+        fields: { usernameConfigured: true, passwordConfigured: true, tokenConfigured: false, metaPasswordConfigured: false },
+      },
+    };
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/admin/me')) return Response.json(admin);
+      if (url.endsWith('/api/admin/mounts') && !init?.method) return Response.json({ ok: true, data: [] });
+      if (url.endsWith('/api/admin/mounts') && init?.method === 'POST') {
+        submitted = JSON.parse(String(init.body));
+        return Response.json({ ok: true, data: savedOpenListMount });
+      }
+      if (url.includes('/api/fs/list')) return Response.json(emptyRoot);
+      throw new Error(`Unexpected fetch: ${url}`);
+    }));
+
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Add storage' }));
+    await userEvent.selectOptions(screen.getByLabelText('Storage type'), 'openlist');
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'ilist');
+    await userEvent.type(screen.getByLabelText('Display name'), 'Friend List');
+    await userEvent.type(screen.getByLabelText('Mount path'), '/friend');
+    await userEvent.type(screen.getByLabelText('Endpoint'), 'https://friend.example.com');
+    await userEvent.clear(screen.getByLabelText('Remote root path'));
+    await userEvent.type(screen.getByLabelText('Remote root path'), '/pub');
+    expect(screen.getByLabelText('Download mode')).toHaveValue('redirect');
+    await userEvent.click(screen.getByRole('button', { name: 'Create mount' }));
+
+    await waitFor(() => expect(submitted).not.toBeNull());
+    expect(submitted).toMatchObject({
+      name: 'Friend List',
+      mountPath: '/friend',
+      driverType: 'openlist',
+      provider: 'ilist',
+      config: {
+        endpoint: 'https://friend.example.com',
+        rootPath: '/pub',
+        downloadMode: 'redirect',
+      },
+    });
+    expect(submitted).not.toHaveProperty('credentials');
+  });
+
+  it('displays and edits an existing OpenList mount without wiping secrets', async () => {
+    let patched: Record<string, unknown> | null = null;
+    const existingOpenListMount = {
+      ...savedMount,
+      id: 'openlist-2',
+      name: 'Friend List',
+      mountPath: '/friend',
+      driverType: 'openlist',
+      provider: 'ilist',
+      config: { endpoint: 'https://friend.example.com', rootPath: '/pub', downloadMode: 'redirect' },
+      connected: true,
+      credentialStatus: {
+        appConfigured: true,
+        connected: true,
+        source: 'mount',
+        fields: { usernameConfigured: true, passwordConfigured: true, tokenConfigured: false, metaPasswordConfigured: false },
+      },
+    };
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/admin/me')) return Response.json(admin);
+      if (url.endsWith('/api/admin/mounts') && !init?.method) return Response.json({ ok: true, data: [existingOpenListMount] });
+      if (url.endsWith('/api/admin/mounts/openlist-2') && init?.method === 'PATCH') {
+        patched = JSON.parse(String(init.body));
+        return Response.json({ ok: true, data: existingOpenListMount });
+      }
+      if (url.includes('/api/fs/list')) return Response.json(emptyRoot);
+      throw new Error(`Unexpected fetch: ${url}`);
+    }));
+
+    render(<App />);
+    expect(await screen.findByText('friend.example.com/pub')).toBeVisible();
+    expect(screen.getByText('Friend List')).toBeVisible();
+    expect(screen.getAllByText('iList').length).toBeGreaterThanOrEqual(2);
+
+    await chooseAction('Friend List', 'Edit');
+    expect(screen.getByLabelText('Download mode')).toHaveValue('redirect');
+    await userEvent.selectOptions(screen.getByLabelText('Download mode'), 'proxy');
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(patched).not.toBeNull());
+    expect(patched).toMatchObject({
+      driverType: 'openlist',
+      provider: 'ilist',
+      config: {
+        endpoint: 'https://friend.example.com',
+        rootPath: '/pub',
+        downloadMode: 'proxy',
+      },
+    });
+    expect(patched).not.toHaveProperty('credentials');
+  });
 });

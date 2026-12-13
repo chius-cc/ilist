@@ -137,7 +137,7 @@ export interface BatchResult {
 }
 
 // `pikpak` and `native-r2` remain only so legacy database rows can be listed and deleted safely.
-export type MountDriverType = 's3' | 'onedrive' | 'google' | 'dropbox' | 'pikpak' | 'native-r2';
+export type MountDriverType = 's3' | 'onedrive' | 'google' | 'dropbox' | 'openlist' | 'pikpak' | 'native-r2';
 
 export interface MountRow {
   id: string;

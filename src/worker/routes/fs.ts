@@ -1,10 +1,12 @@
 import { currentUser } from '../auth';
 import { listExternalDirectory, requireExternalCapability, resolveExternalEntry } from '../external-entries';
+import { decodeExternalId } from '../external-identity';
 import { secureFileResponse } from '../file-response-security';
 import { listVirtualDirectory } from '../file-system';
 import { fail, HttpError, ok } from '../http';
 import { resolveVirtualPath } from '../mount-resolver';
-import { listMounts } from '../mounts';
+import { getMount, listMounts } from '../mounts';
+import { verifyFileDownload } from '../openlist-auth';
 import type { Env } from '../types';
 
 const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
@@ -117,7 +119,18 @@ export async function handleFile(request: Request, env: Env, url: URL): Promise<
   }
   const [candidateId] = suffix.split('/');
   const admin = Boolean(await currentUser(env, request));
-  const external = await resolveExternalEntry(env, candidateId ?? '', admin);
+  let effectiveAdmin = admin;
+  const dlSign = url.searchParams.get('dl_sign');
+  if (!effectiveAdmin && dlSign && candidateId) {
+    const identity = decodeExternalId(candidateId);
+    if (identity) {
+      const mount = await getMount(env.DB, identity.mountId);
+      if (mount && mount.enabled && await verifyFileDownload(env, candidateId, mount.updatedAt, dlSign)) {
+        effectiveAdmin = true;
+      }
+    }
+  }
+  const external = await resolveExternalEntry(env, candidateId ?? '', effectiveAdmin);
   if (!external) throw new HttpError(404, 'ENTRY_NOT_FOUND', 'Entry not found');
   if (external.item.kind !== 'file') throw new HttpError(400, 'NOT_A_FILE', 'Entry is not a file');
   requireExternalCapability(external.driver, 'download');

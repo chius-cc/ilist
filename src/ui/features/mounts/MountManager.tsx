@@ -17,12 +17,34 @@ function providerName(mount: Mount, t: ReturnType<typeof useI18n>['t']): string 
   if (mount.driverType === 'onedrive') return t('mount.providerOneDrive');
   if (mount.driverType === 'google') return t('mount.providerGoogleDrive');
   if (mount.driverType === 'dropbox') return t('mount.providerDropbox');
+  if (mount.driverType === 'openlist') {
+    if (mount.provider === 'ilist') return 'iList';
+    if (mount.provider === 'alist-v3') return 'AList V3';
+    return 'OpenList';
+  }
   if (mount.driverType === 'pikpak') return t('mount.retiredPikPak');
   if (mount.driverType === 'native-r2') return t('mount.retiredNativeR2');
   if (mount.provider === 'cloudflare-r2') return 'Cloudflare R2';
   if (mount.provider === 'aws-s3') return 'AWS S3';
   if (mount.provider === 'backblaze-b2') return 'Backblaze B2';
   return mount.provider;
+}
+
+function connectionDetail(mount: Mount): string | null {
+  if (mount.driverType === 's3' && mount.config.bucket) {
+    return String(mount.config.bucket);
+  }
+  if (mount.driverType === 'openlist' && typeof mount.config.endpoint === 'string') {
+    let host = mount.config.endpoint;
+    try {
+      host = new URL(mount.config.endpoint).host;
+    } catch {
+      // Keep raw endpoint string if unparseable.
+    }
+    const rootPath = typeof mount.config.rootPath === 'string' && mount.config.rootPath !== '/' ? mount.config.rootPath : '';
+    return `${host}${rootPath}`;
+  }
+  return null;
 }
 
 function isOAuthMount(mount: Mount): mount is Mount & { driverType: 'onedrive' | 'google' | 'dropbox' } {
@@ -245,7 +267,7 @@ export function MountManager(props: MountManagerProps) {
       <tbody>{mounts.map((mount) => <tr key={mount.id}>
         <th scope="row" data-label={t('mount.columnName')}><span className="mountIdentity"><Cloud aria-hidden="true" size={20} /><span><strong>{mount.name}</strong><small>{providerName(mount, t)}</small></span></span></th>
         <td data-label={t('mount.columnPath')}><code>{mount.mountPath}</code></td>
-        <td data-label={t('mount.columnConnection')}><span className="mountConnection"><span className={mount.connected ? 'statusOnline' : 'statusOffline'}>{mount.connected ? t('mount.connected') : t('mount.notConnected')}</span>{mount.driverType === 's3' && mount.config.bucket ? <small>{String(mount.config.bucket)}</small> : null}</span></td>
+        <td data-label={t('mount.columnConnection')}><span className="mountConnection"><span className={mount.connected ? 'statusOnline' : 'statusOffline'}>{mount.connected ? t('mount.connected') : t('mount.notConnected')}</span>{connectionDetail(mount) ? <small>{connectionDetail(mount)}</small> : null}</span></td>
         <td data-label={t('mount.columnState')}><span className={mount.enabled ? 'statusOnline' : 'statusOffline'}>{mount.enabled ? t('common.enabled') : t('common.disabled')}</span></td>
         <td className="mountActionCell">
           <details className="mountActionMenu" open={openMenuId === mount.id}><summary className="iconButton" role="button" aria-label={t('mount.actionsFor', { name: mount.name })} title={t('mount.columnActions')} onClick={(event) => {

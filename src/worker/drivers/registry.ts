@@ -7,6 +7,7 @@ import { OneDriveClient } from './onedrive/client';
 import { OneDriveDriver } from './onedrive/driver';
 import { createGoogleDriveDriver } from './google/driver';
 import { createDropboxDriver } from './dropbox/driver';
+import { createOpenListDriver } from './openlist/driver';
 import type { DriverRegistry, StorageDriver } from './types';
 
 export const driverRegistry: DriverRegistry = {
@@ -35,6 +36,7 @@ export const driverRegistry: DriverRegistry = {
   onedrive: (env, mount) => new OneDriveDriver(mount, new OneDriveClient(env, mount.id)),
   google: (env, mount) => createGoogleDriveDriver(env, mount),
   dropbox: (env, mount) => createDropboxDriver(env, mount),
+  openlist: (env, mount, credentials) => createOpenListDriver(env, mount, credentials),
 };
 
 export async function createDriver(env: Env, mount: Mount, registry: DriverRegistry = driverRegistry): Promise<StorageDriver> {
@@ -47,7 +49,7 @@ export async function createDriver(env: Env, mount: Mount, registry: DriverRegis
     throw new HttpError(503, 'DRIVER_UNAVAILABLE', 'Storage driver is unavailable');
   }
 
-  const credentials = mount.driverType === 's3' || registry !== driverRegistry
+  const credentials = mount.driverType === 's3' || mount.driverType === 'openlist' || registry !== driverRegistry
     ? await getCredentials(env, mount.id)
     : null;
   return factory(env, mount, credentials);

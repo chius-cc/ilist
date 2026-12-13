@@ -68,6 +68,7 @@ describe('mount administration API', () => {
     delete driverRegistry.onedrive;
     delete driverRegistry.google;
     delete driverRegistry.dropbox;
+    delete driverRegistry.openlist;
     await workerEnv().DB.prepare('DELETE FROM storage_credentials').run();
     await workerEnv().DB.prepare('DELETE FROM mounts').run();
   });
@@ -467,5 +468,102 @@ describe('mount administration API', () => {
     await expect(getCredentials(workerEnv(), mountId)).resolves.toEqual({ provider: {
       accessKeyId: 'initial-key', secretAccessKey: 'initial-secret',
     } });
+  });
+
+  it('creates, updates, validates, and redacts openlist mounts', async () => {
+    const selfMount = await adminFetch('/api/admin/mounts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Self',
+        mountPath: '/self',
+        driverType: 'openlist',
+        provider: 'ilist',
+        config: { endpoint: origin, rootPath: '/', downloadMode: 'redirect' },
+      }),
+    });
+    expect(selfMount.status).toBe(400);
+
+    const privateHost = await adminFetch('/api/admin/mounts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'PrivateIP',
+        mountPath: '/private-ip',
+        driverType: 'openlist',
+        provider: 'openlist',
+        config: { endpoint: 'https://10.0.0.5', rootPath: '/', downloadMode: 'redirect' },
+      }),
+    });
+    expect(privateHost.status).toBe(400);
+
+    const created = await adminFetch('/api/admin/mounts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Remote OpenList',
+        mountPath: '/openlist',
+        driverType: 'openlist',
+        provider: 'openlist',
+        config: { endpoint: 'https://list.example.com/', rootPath: '/media/', downloadMode: 'redirect' },
+        credentials: { username: 'admin', password: 'secret-password', metaPassword: 'dir-secret' },
+      }),
+    });
+    expect(created.status).toBe(200);
+    const createdBody = (await created.json()) as {
+      data: {
+        id: string;
+        config: Record<string, unknown>;
+        connected: boolean;
+        credentialStatus: { source: string; fields: Record<string, boolean> };
+      };
+    };
+    expect(createdBody.data.config).toEqual({
+      endpoint: 'https://list.example.com',
+      rootPath: '/media',
+      downloadMode: 'redirect',
+    });
+    expect(createdBody.data.connected).toBe(true);
+    expect(createdBody.data.credentialStatus).toMatchObject({
+      source: 'mount',
+      fields: {
+        usernameConfigured: true,
+        passwordConfigured: true,
+        tokenConfigured: false,
+        metaPasswordConfigured: true,
+      },
+    });
+    expect(JSON.stringify(createdBody)).not.toContain('secret-password');
+    expect(JSON.stringify(createdBody)).not.toContain('dir-secret');
+
+    // Blank secret update preserves existing secrets.
+    const updated = await adminFetch(`/api/admin/mounts/${createdBody.data.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        config: { endpoint: 'https://list.example.com', rootPath: '/media', downloadMode: 'proxy' },
+        credentials: { username: 'admin', password: '', metaPassword: '' },
+      }),
+    });
+    expect(updated.status).toBe(200);
+    await expect(getCredentials(workerEnv(), createdBody.data.id)).resolves.toMatchObject({
+      provider: { username: 'admin', password: 'secret-password', metaPassword: 'dir-secret' },
+    });
+
+    // Clearing username without token switches back to guest mode and deletes credentials.
+    const cleared = await adminFetch(`/api/admin/mounts/${createdBody.data.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        credentials: { username: '', password: '', token: '', metaPassword: '' },
+      }),
+    });
+    expect(cleared.status).toBe(200);
+    // Blank metaPassword preserved dir-secret unless also tested; check test endpoint via mocked driver.
+    const list = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
+    driverRegistry.openlist = vi.fn().mockResolvedValue({ rootId: 'ol-root', list } as unknown as StorageDriver);
+    const tested = await adminFetch(`/api/admin/mounts/${createdBody.data.id}/test`, { method: 'POST' });
+    expect(tested.status).toBe(200);
+    expect(list).toHaveBeenCalledWith('ol-root');
   });
 });

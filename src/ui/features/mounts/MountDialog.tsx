@@ -2,7 +2,7 @@ import { X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
 import { useModalFocus } from '../../hooks/useModalFocus';
-import type { Mount, MountInput, S3MountConfig } from '../../types/mounts';
+import type { Mount, MountInput, OpenListDownloadMode } from '../../types/mounts';
 
 interface Props {
   mount: Mount | null;
@@ -14,7 +14,7 @@ interface Props {
   submitButtonRef?: RefObject<HTMLButtonElement | null>;
 }
 
-function stringConfig(mount: Mount | null, key: keyof S3MountConfig, fallback = ''): string {
+function stringConfig(mount: Mount | null, key: string, fallback = ''): string {
   const value = mount?.config[key];
   return typeof value === 'string' ? value : fallback;
 }
@@ -23,10 +23,17 @@ function r2Account(endpoint: string): string {
   try { return new URL(endpoint).hostname.split('.')[0] ?? ''; } catch { return ''; }
 }
 
-type StorageType = 's3' | 'onedrive' | 'google' | 'dropbox';
+type StorageType = 's3' | 'onedrive' | 'google' | 'dropbox' | 'openlist';
 
 function initialStorageType(mount: Mount | null): StorageType {
-  if (mount?.driverType === 'onedrive' || mount?.driverType === 'google' || mount?.driverType === 'dropbox') return mount.driverType;
+  if (
+    mount?.driverType === 'onedrive'
+    || mount?.driverType === 'google'
+    || mount?.driverType === 'dropbox'
+    || mount?.driverType === 'openlist'
+  ) {
+    return mount.driverType;
+  }
   return 's3';
 }
 
@@ -55,12 +62,55 @@ export function MountDialog({ mount, active = true, busy, error, onClose, onSubm
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
   const [rootItemId, setRootItemId] = useState(mount?.rootItemId ?? '');
+  const [openListRootPath, setOpenListRootPath] = useState(stringConfig(mount, 'rootPath', '/'));
+  const [downloadMode, setDownloadMode] = useState<OpenListDownloadMode>(
+    stringConfig(mount, 'downloadMode', 'redirect') === 'proxy' ? 'proxy' : 'redirect',
+  );
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [apiToken, setApiToken] = useState('');
+  const [metaPassword, setMetaPassword] = useState('');
   const [enabled, setEnabled] = useState(mount?.enabled ?? true);
   const [isPublic, setIsPublic] = useState(mount?.isPublic ?? false);
   const derivedEndpoint = useMemo(() => provider === 'cloudflare-r2' && accountId ? `https://${accountId}.r2.cloudflarestorage.com` : endpoint, [accountId, endpoint, provider]);
 
+  function handleStorageTypeChange(nextType: StorageType) {
+    setStorageType(nextType);
+    if (!mount) {
+      if (nextType === 'openlist') setProvider('openlist');
+      else if (nextType === 's3') setProvider('cloudflare-r2');
+    }
+  }
+
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (storageType === 'openlist') {
+      const openListProvider = provider === 'ilist' || provider === 'alist-v3' ? provider : 'openlist';
+      const openListCredentials = username.trim() || password || apiToken.trim() || metaPassword
+        ? {
+            ...(username.trim() ? { username: username.trim() } : {}),
+            ...(password ? { password } : {}),
+            ...(apiToken.trim() ? { token: apiToken.trim() } : {}),
+            ...(metaPassword ? { metaPassword } : {}),
+          }
+        : undefined;
+      void onSubmit({
+        name,
+        mountPath,
+        driverType: 'openlist',
+        provider: openListProvider,
+        enabled,
+        isPublic,
+        sortOrder: mount?.sortOrder ?? 0,
+        config: {
+          endpoint: endpoint.trim(),
+          rootPath: openListRootPath.trim() || '/',
+          downloadMode,
+        },
+        ...(openListCredentials ? { credentials: openListCredentials } : {}),
+      });
+      return;
+    }
     const oauthCredentials = clientId || clientSecret
       ? { ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }
       : undefined;
@@ -104,10 +154,10 @@ export function MountDialog({ mount, active = true, busy, error, onClose, onSubm
 
   return <div ref={backdrop} className="dialogBackdrop overlayScrim" role="presentation" onMouseDown={onClose}>
     <section className="mountDialog overlaySurface" role="dialog" aria-modal="true" aria-labelledby="mount-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
-      <header className="overlayHeader"><div><h2 id="mount-dialog-title">{mount ? t('mount.editStorage') : t('admin.addStorage')}</h2><p>{storageType === 'onedrive' ? t('mount.oneDriveMount') : storageType === 'google' ? t('mount.googleDriveMount') : storageType === 'dropbox' ? t('mount.dropboxMount') : t('mount.s3Mount')}</p></div><button className="iconButton" type="button" onClick={onClose} aria-label={t('common.close')} title={t('common.close')}><X aria-hidden="true" size={18} /></button></header>
+      <header className="overlayHeader"><div><h2 id="mount-dialog-title">{mount ? t('mount.editStorage') : t('admin.addStorage')}</h2><p>{storageType === 'onedrive' ? t('mount.oneDriveMount') : storageType === 'google' ? t('mount.googleDriveMount') : storageType === 'dropbox' ? t('mount.dropboxMount') : storageType === 'openlist' ? t('mount.openListMount') : t('mount.s3Mount')}</p></div><button className="iconButton" type="button" onClick={onClose} aria-label={t('common.close')} title={t('common.close')}><X aria-hidden="true" size={18} /></button></header>
       <form onSubmit={submit}>
         <div className="mountFormGrid">
-          <label>{t('mount.storageType')}<select value={storageType} disabled={Boolean(mount)} onChange={(event) => setStorageType(event.target.value as StorageType)}><option value="s3">{t('mount.s3Compatible')}</option><option value="onedrive">{t('mount.providerOneDrive')}</option><option value="google">{t('mount.providerGoogleDrive')}</option><option value="dropbox">{t('mount.providerDropbox')}</option></select></label>
+          <label>{t('mount.storageType')}<select value={storageType} disabled={Boolean(mount)} onChange={(event) => handleStorageTypeChange(event.target.value as StorageType)}><option value="s3">{t('mount.s3Compatible')}</option><option value="onedrive">{t('mount.providerOneDrive')}</option><option value="google">{t('mount.providerGoogleDrive')}</option><option value="dropbox">{t('mount.providerDropbox')}</option><option value="openlist">{t('mount.openListType')}</option></select></label>
           <label>{t('mount.displayName')}<input ref={nameInput} value={name} onChange={(event) => setName(event.target.value)} required /></label>
           <label>{t('mount.mountPath')}<input value={mountPath} onChange={(event) => setMountPath(event.target.value)} placeholder="/archive" required /></label>
           {storageType === 's3' ? <>
@@ -119,6 +169,16 @@ export function MountDialog({ mount, active = true, busy, error, onClose, onSubm
             <label>{t('mount.addressing')}<select value={addressingMode} onChange={(event) => setAddressingMode(event.target.value as 'path' | 'virtual-hosted')}><option value="path">{t('mount.pathStyle')}</option><option value="virtual-hosted">{t('mount.virtualHosted')}</option></select></label>
             <label>{t('mount.accessKeyId')}<input autoComplete="off" value={accessKeyId} onChange={(event) => setAccessKeyId(event.target.value)} required={!mount} /></label>
             <label>{t('mount.secretAccessKey')}<input type="password" autoComplete="new-password" value={secretAccessKey} onChange={(event) => setSecretAccessKey(event.target.value)} required={!mount} placeholder={mount ? t('mount.keepExistingSecret') : ''} /></label>
+          </> : storageType === 'openlist' ? <>
+            <label>{t('mount.provider')}<select value={provider === 'ilist' || provider === 'alist-v3' ? provider : 'openlist'} onChange={(event) => setProvider(event.target.value)}><option value="openlist">OpenList</option><option value="ilist">iList</option><option value="alist-v3">AList V3</option></select></label>
+            <label>{t('mount.endpoint')}<input type="url" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="https://list.example.com" required /></label>
+            <label>{t('mount.remoteRootPath')}<input value={openListRootPath} onChange={(event) => setOpenListRootPath(event.target.value)} placeholder="/" /></label>
+            <label>{t('mount.downloadMode')}<select value={downloadMode} onChange={(event) => setDownloadMode(event.target.value as OpenListDownloadMode)}><option value="redirect">{t('mount.downloadModeRedirect')}</option><option value="proxy">{t('mount.downloadModeProxy')}</option></select></label>
+            <label>{t('mount.username')}<input autoComplete="off" value={username} onChange={(event) => setUsername(event.target.value)} placeholder={mount?.credentialStatus?.fields.usernameConfigured ? t('mount.configuredSecret') : ''} /></label>
+            <label>{t('mount.password')}<input type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={mount?.credentialStatus?.fields.passwordConfigured ? t('mount.keepExistingSecret') : ''} /></label>
+            <label>{t('mount.apiToken')}<input type="password" autoComplete="new-password" value={apiToken} onChange={(event) => setApiToken(event.target.value)} placeholder={mount?.credentialStatus?.fields.tokenConfigured ? t('mount.keepExistingSecret') : ''} /></label>
+            <label>{t('mount.metaPassword')}<input type="password" autoComplete="new-password" value={metaPassword} onChange={(event) => setMetaPassword(event.target.value)} placeholder={mount?.credentialStatus?.fields.metaPasswordConfigured ? t('mount.keepExistingSecret') : ''} /></label>
+            <div className="oneDriveConnectNote">{t('mount.openListHint')}</div>
           </> : <>
             {storageType === 'google' || storageType === 'dropbox' || storageType === 'onedrive' ? <label>{t('mount.rootFolderId')}<input value={rootItemId} onChange={(event) => setRootItemId(event.target.value)} /></label> : null}
             <label>{t('mount.oauthClientId')}<input autoComplete="off" value={clientId} onChange={(event) => setClientId(event.target.value)} placeholder={mount?.credentialStatus?.fields.clientIdConfigured ? t('mount.configuredSecret') : ''} /></label>

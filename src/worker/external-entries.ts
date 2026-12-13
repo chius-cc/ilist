@@ -26,8 +26,10 @@ function canCopyItem(driver: StorageDriver, item: StorageItem, mount: Mount): bo
   if (!driver.capabilities.has('copy') || item.id === driver.rootId) return false;
   // Google Workspace-native files only export; they are not binary-copyable.
   if (item.exportOptions?.length) return false;
-  // OneDrive/Google implement file copy only; S3 and Dropbox support folder trees.
-  if (item.kind === 'folder') return mount.driverType === 's3' || mount.driverType === 'dropbox';
+  // OneDrive/Google implement file copy only; S3, Dropbox, and OpenList support folder trees.
+  if (item.kind === 'folder') {
+    return mount.driverType === 's3' || mount.driverType === 'dropbox' || mount.driverType === 'openlist';
+  }
   return item.kind === 'file';
 }
 
