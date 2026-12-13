@@ -1,4 +1,4 @@
-import { verifyPasswordDetailed } from '../auth';
+import { currentUser, verifyPasswordDetailed } from '../auth';
 import {
   assertAuthAllowedAll,
   assertGlobalAuthWindowAllowed,
@@ -17,27 +17,148 @@ import {
   type StorageItem,
 } from '../drivers/types';
 import { validateEntryName } from '../entry-domain';
-import { requireExternalCapability } from '../external-entries';
-import { encodeExternalId } from '../external-identity';
-import { HttpError, json, readJson } from '../http';
-import { listMounts, touchMountUpdatedAt } from '../mounts';
-import { issueOpenListToken, signFileDownload, verifyOpenListToken } from '../openlist-auth';
+import { requireExternalCapability, resolveExternalEntry } from '../external-entries';
+import { decodeExternalId, encodeExternalId } from '../external-identity';
+import { fail, HttpError, json, readJson } from '../http';
+import { getMount, listMounts, touchMountUpdatedAt } from '../mounts';
+import { issueOpenListToken, signFileDownload, verifyFileDownload, verifyOpenListToken } from '../openlist-auth';
 import type { RouteRequestOptions } from './auth';
 import { isRecord } from '../shared/encoding';
 import { checkIncomingOpenListLoop } from '../shared/openlist-loop';
 import type { Env, Mount, MountDriverType } from '../types';
 
+export const OPENLIST_RAW_PREFIX = '/api/openlist/raw/';
 const MAX_LIST_PAGES = 100;
 const RETIRED_DRIVERS = new Set<MountDriverType>(['pikpak', 'native-r2']);
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const DEFAULT_TIMESTAMP = '1970-01-01T00:00:00.000Z';
 
-const VIDEO_EXTENSIONS = new Set(['mp4', 'mkv', 'webm', 'avi', 'mov', 'flv', 'm4v', 'ts']);
-const AUDIO_EXTENSIONS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'opus']);
+const VIDEO_EXTENSIONS = new Set(['mp4', 'mkv', 'webm', 'avi', 'mov', 'flv', 'm4v', 'ts', 'ogv', 'wmv']);
+const AUDIO_EXTENSIONS = new Set(['mp3', 'flac', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'opus', 'weba']);
 const TEXT_EXTENSIONS = new Set([
-  'txt', 'md', 'json', 'js', 'ts', 'css', 'html', 'xml', 'yml', 'yaml', 'log', 'csv', 'sh', 'py', 'go', 'rs', 'sql', 'ini', 'toml',
+  'txt', 'md', 'markdown', 'json', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx',
+  'css', 'html', 'htm', 'xml', 'yml', 'yaml', 'log', 'csv', 'sh', 'py',
+  'go', 'rs', 'sql', 'ini', 'toml', 'conf', 'srt', 'vtt', 'ass', 'lrc',
 ]);
-const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'svg', 'bmp', 'ico']);
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'svg', 'bmp', 'ico', 'heic', 'heif']);
+
+const OPENLIST_MIME_BY_EXT: Record<string, string> = {
+  aac: 'audio/aac',
+  ass: 'text/plain; charset=utf-8',
+  avi: 'video/x-msvideo',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  cjs: 'text/javascript; charset=utf-8',
+  conf: 'text/plain; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  csv: 'text/csv; charset=utf-8',
+  flac: 'audio/flac',
+  flv: 'video/x-flv',
+  gif: 'image/gif',
+  go: 'text/plain; charset=utf-8',
+  htm: 'text/html; charset=utf-8',
+  html: 'text/html; charset=utf-8',
+  ico: 'image/x-icon',
+  ini: 'text/plain; charset=utf-8',
+  jpeg: 'image/jpeg',
+  jpg: 'image/jpeg',
+  js: 'text/javascript; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  jsx: 'text/plain; charset=utf-8',
+  log: 'text/plain; charset=utf-8',
+  lrc: 'text/plain; charset=utf-8',
+  m4a: 'audio/mp4',
+  m4v: 'video/mp4',
+  markdown: 'text/markdown; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  mjs: 'text/javascript; charset=utf-8',
+  mkv: 'video/x-matroska',
+  mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  mp4: 'video/mp4',
+  oga: 'audio/ogg',
+  ogg: 'audio/ogg',
+  ogv: 'video/ogg',
+  opus: 'audio/opus',
+  pdf: 'application/pdf',
+  png: 'image/png',
+  py: 'text/plain; charset=utf-8',
+  rs: 'text/plain; charset=utf-8',
+  sh: 'text/plain; charset=utf-8',
+  sql: 'text/plain; charset=utf-8',
+  srt: 'text/plain; charset=utf-8',
+  svg: 'image/svg+xml',
+  toml: 'text/plain; charset=utf-8',
+  ts: 'text/plain; charset=utf-8',
+  tsx: 'text/plain; charset=utf-8',
+  txt: 'text/plain; charset=utf-8',
+  vtt: 'text/vtt; charset=utf-8',
+  wav: 'audio/wav',
+  weba: 'audio/webm',
+  webm: 'video/webm',
+  webp: 'image/webp',
+  xml: 'application/xml; charset=utf-8',
+  yaml: 'text/plain; charset=utf-8',
+  yml: 'text/plain; charset=utf-8',
+};
+
+const OPENLIST_RAW_CORS_HEADERS: Record<string, string> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+  'access-control-allow-headers': 'Range, If-Range, If-None-Match, If-Modified-Since, Content-Type',
+  'access-control-expose-headers': 'Accept-Ranges, Content-Disposition, Content-Length, Content-Range, Content-Type, ETag, Last-Modified',
+  'cross-origin-resource-policy': 'cross-origin',
+};
+
+const OPENLIST_RAW_PRESERVED_HEADERS = [
+  'accept-ranges',
+  'content-range',
+  'content-length',
+  'etag',
+  'last-modified',
+] as const;
+
+function isGenericContentType(value: string | null): boolean {
+  const normalized = value?.split(';', 1)[0]?.trim().toLowerCase();
+  return !normalized || normalized === 'application/octet-stream' || normalized === 'binary/octet-stream';
+}
+
+export function resolveOpenListContentType(
+  filename: string,
+  upstreamContentType: string | null,
+  itemContentType: string | null,
+): string {
+  if (itemContentType && !isGenericContentType(itemContentType)) {
+    return itemContentType;
+  }
+  if (upstreamContentType && !isGenericContentType(upstreamContentType)) {
+    return upstreamContentType;
+  }
+  const dot = filename.lastIndexOf('.');
+  if (dot !== -1 && dot < filename.length - 1) {
+    const ext = filename.slice(dot + 1).toLowerCase();
+    const inferred = OPENLIST_MIME_BY_EXT[ext];
+    if (inferred) return inferred;
+  }
+  return 'application/octet-stream';
+}
+
+function encodedFilename(filename: string): string {
+  const name = filename || 'download';
+  const attrChars = new Set('!#$&+-.^_`|~');
+  return [...new TextEncoder().encode(name)].map((byte) => {
+    const character = String.fromCharCode(byte);
+    return /[A-Za-z0-9]/.test(character) || attrChars.has(character)
+      ? character
+      : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }).join('');
+}
+
+function applyCorsAndCorpHeaders(headers: Headers): void {
+  for (const [key, value] of Object.entries(OPENLIST_RAW_CORS_HEADERS)) {
+    headers.set(key, value);
+  }
+}
 
 interface OpenListObjResp {
   name: string;
@@ -591,7 +712,7 @@ export async function handleOpenListRoutes(
       requireExternalCapability(driver, 'download');
       const externalId = encodeExternalId(mount.id, item.id);
       const origin = publicOrigin(env, request);
-      const baseUrl = `${origin}/file/${encodeURIComponent(externalId)}/${encodeURIComponent(item.name)}`;
+      const baseUrl = `${origin}${OPENLIST_RAW_PREFIX}${encodeURIComponent(externalId)}/${encodeURIComponent(item.name)}`;
       if (mount.isPublic) {
         rawUrl = baseUrl;
       } else {
@@ -610,6 +731,116 @@ export async function handleOpenListRoutes(
   } catch (error) {
     if (error instanceof HttpError) {
       return olError(error.status, error.message);
+    }
+    throw error;
+  }
+}
+
+function withOpenListRawCors(response: Response): Response {
+  const headers = new Headers(response.headers);
+  applyCorsAndCorpHeaders(headers);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+export async function handleOpenListRawFile(
+  request: Request,
+  env: Env,
+  url: URL,
+): Promise<Response> {
+  const method = request.method.toUpperCase();
+  if (method === 'OPTIONS') {
+    const headers = new Headers(OPENLIST_RAW_CORS_HEADERS);
+    headers.set('access-control-max-age', '86400');
+    return new Response(null, { status: 204, headers });
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    return withOpenListRawCors(fail(405, 'Method not allowed'));
+  }
+
+  try {
+    let suffix: string;
+    try {
+      suffix = decodeURIComponent(url.pathname.slice(OPENLIST_RAW_PREFIX.length));
+    } catch {
+      throw new HttpError(404, 'ENTRY_NOT_FOUND', 'Entry not found');
+    }
+    const [candidateId] = suffix.split('/');
+
+    let effectiveAdmin = Boolean(await currentUser(env, request));
+    if (!effectiveAdmin) {
+      const tokenAuth = await verifyOpenListToken(env, request.headers.get('authorization'));
+      if (tokenAuth.kind === 'admin') {
+        effectiveAdmin = true;
+      }
+    }
+    const dlSign = url.searchParams.get('dl_sign');
+    if (!effectiveAdmin && dlSign && candidateId) {
+      const identity = decodeExternalId(candidateId);
+      if (identity) {
+        const mount = await getMount(env.DB, identity.mountId);
+        if (mount && mount.enabled && await verifyFileDownload(env, candidateId, mount.updatedAt, dlSign)) {
+          effectiveAdmin = true;
+        }
+      }
+    }
+
+    const external = await resolveExternalEntry(env, candidateId ?? '', effectiveAdmin);
+    if (!external) throw new HttpError(404, 'ENTRY_NOT_FOUND', 'Entry not found');
+    if (external.item.kind !== 'file') throw new HttpError(400, 'NOT_A_FILE', 'Entry is not a file');
+    requireExternalCapability(external.driver, 'download');
+
+    const download = await external.driver.getDownload(external.identity.itemId, request);
+    if (download.kind === 'redirect') {
+      const headers = new Headers({
+        location: download.url,
+        'cache-control': 'private, no-store',
+        'access-control-allow-origin': '*',
+        'access-control-expose-headers': 'Location',
+        'cross-origin-resource-policy': 'cross-origin',
+      });
+      return new Response(null, { status: 302, headers });
+    }
+
+    const upstream = download.response;
+    const headers = new Headers();
+    applyCorsAndCorpHeaders(headers);
+    const contentType = resolveOpenListContentType(
+      external.item.name,
+      upstream.headers.get('content-type'),
+      external.item.contentType,
+    );
+    const disposition = url.searchParams.get('download') === '1' ? 'attachment' : 'inline';
+    headers.set('content-type', contentType);
+    headers.set('content-disposition', `${disposition}; filename*=UTF-8''${encodedFilename(external.item.name)}`);
+    headers.set('cache-control', external.mount.isPublic ? 'public, max-age=3600' : 'private, no-store');
+    headers.set('content-security-policy', "sandbox; default-src 'none'");
+    headers.set('x-content-type-options', 'nosniff');
+    headers.set('referrer-policy', 'no-referrer');
+    if (url.protocol === 'https:') {
+      headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+    }
+
+    for (const name of OPENLIST_RAW_PRESERVED_HEADERS) {
+      const value = upstream.headers.get(name);
+      if (value !== null) headers.set(name, value);
+    }
+
+    const bodyAllowed = method !== 'HEAD' && ![204, 205, 304].includes(upstream.status);
+    if (!bodyAllowed) {
+      void upstream.body?.cancel();
+    }
+    return new Response(bodyAllowed ? upstream.body : null, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers,
+    });
+  } catch (error) {
+    if (error instanceof HttpError) {
+      return withOpenListRawCors(fail(error.status, error.code, error.message, error.details));
     }
     throw error;
   }

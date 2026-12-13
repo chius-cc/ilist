@@ -12,6 +12,7 @@ import type { Env } from '../../src/worker/types';
 const origin = 'https://ilist.example';
 const workerEnv = () => env as unknown as Env;
 const originalS3Factory = driverRegistry.s3;
+const originalOneDriveFactory = driverRegistry.onedrive;
 
 function setupInMemoryDriver(initialFiles: Record<string, string> = { 'hello.txt': 'hello world' }) {
   const items = new Map<string, StorageItem>([
@@ -169,6 +170,7 @@ describe('OpenList V3 server compatibility API', () => {
 
   afterEach(() => {
     driverRegistry.s3 = originalS3Factory;
+    driverRegistry.onedrive = originalOneDriveFactory;
   });
 
   it('exposes /api/public/settings, /api/me, and /api/auth/login with HTTP 200 envelopes and password-bound tokens', async () => {
@@ -315,18 +317,27 @@ describe('OpenList V3 server compatibility API', () => {
     });
     const getBody = (await adminGet.json()) as { code: number; data: { raw_url: string } };
     expect(getBody.code).toBe(200);
+    expect(getBody.data.raw_url).toContain('/api/openlist/raw/');
     expect(getBody.data.raw_url).toContain('dl_sign=');
 
     const signedGet = await SELF.fetch(getBody.data.raw_url, { headers: { range: 'bytes=0-2' } });
     expect(signedGet.status).toBe(206);
     expect(signedGet.headers.get('cache-control')).toBe('private, no-store');
+    expect(signedGet.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(signedGet.headers.get('access-control-allow-origin')).toBe('*');
     await expect(signedGet.text()).resolves.toBe('top');
 
     const signedHead = await SELF.fetch(getBody.data.raw_url, { method: 'HEAD' });
     expect(signedHead.status).toBe(200);
 
-    // Expired or tampered dl_sign is rejected for guests on private mounts.
+    // Private file without dl_sign is rejected with 404 and CORS headers.
     const unsignedUrl = new URL(getBody.data.raw_url);
+    unsignedUrl.searchParams.delete('dl_sign');
+    const missingSign = await SELF.fetch(unsignedUrl.toString());
+    expect(missingSign.status).toBe(404);
+    expect(missingSign.headers.get('access-control-allow-origin')).toBe('*');
+
+    // Expired or tampered dl_sign is rejected for guests on private mounts.
     const expiredToken = await signFileDownload(workerEnv(), 'bad', privateMount.updatedAt, -10);
     unsignedUrl.searchParams.set('dl_sign', expiredToken);
     const tampered = await SELF.fetch(unsignedUrl.toString());
@@ -471,10 +482,145 @@ describe('OpenList V3 server compatibility API', () => {
     );
     expect(guestDownload.kind).toBe('redirect');
     if (guestDownload.kind === 'redirect') {
-      expect(guestDownload.url).toContain(`${serverOrigin}/file/`);
+      expect(guestDownload.url).toContain(`${serverOrigin}/api/openlist/raw/`);
       const fetched = await loopbackFetcher(guestDownload.url);
       expect(fetched.status).toBe(200);
       await expect(fetched.text()).resolves.toBe('hello from upstream');
     }
+  });
+
+  it('serves /api/openlist/raw/ with CORS, cross-origin CORP, MIME fallback, large text previews, and redirect headers', async () => {
+    const db = workerEnv().DB;
+    await createMount(db, {
+      name: 'Preview S3',
+      mountPath: '/preview-s3',
+      driverType: 's3',
+      provider: 'custom',
+      isPublic: true,
+    });
+    await createMount(db, {
+      name: 'Preview Redirect',
+      mountPath: '/preview-redirect',
+      driverType: 'onedrive',
+      provider: 'microsoft-onedrive-personal',
+      isPublic: true,
+    });
+
+    const largeText = 'a'.repeat(600 * 1024);
+    const items = new Map<string, StorageItem>([
+      ['root', { id: 'root', parentId: null, name: 'Preview S3', kind: 'folder', size: null, contentType: null, modifiedAt: '2026-08-01T00:00:00.000Z', etag: null }],
+      ['f-pdf', { id: 'f-pdf', parentId: 'root', name: 'manual.pdf', kind: 'file', size: 4, contentType: null, modifiedAt: '2026-08-01T00:00:00.000Z', etag: null }],
+      ['f-mkv', { id: 'f-mkv', parentId: 'root', name: 'movie.mkv', kind: 'file', size: 4, contentType: 'application/octet-stream', modifiedAt: '2026-08-01T00:00:00.000Z', etag: null }],
+      ['f-md', { id: 'f-md', parentId: 'root', name: 'notes.md', kind: 'file', size: largeText.length, contentType: null, modifiedAt: '2026-08-01T00:00:00.000Z', etag: null }],
+    ]);
+    const bodies = new Map<string, { body: string; headerType: string | null }>([
+      ['f-pdf', { body: '%PDF', headerType: 'application/octet-stream' }],
+      ['f-mkv', { body: 'mkv!', headerType: 'application/octet-stream' }],
+      ['f-md', { body: largeText, headerType: null }],
+    ]);
+
+    driverRegistry.s3 = () => ({
+      rootId: 'root',
+      capabilities: new Set(['list', 'download']),
+      isWithin: async () => true,
+      resolvePath: async (segments) => {
+        const match = [...items.values()].find((item) => item.name === segments[0]);
+        if (!match) throw new HttpError(404, 'ENTRY_NOT_FOUND', 'Not found');
+        return [items.get('root')!, match];
+      },
+      list: async () => ({ items: [...items.values()].filter((i) => i.parentId === 'root'), nextCursor: null }),
+      stat: async (id) => {
+        const item = items.get(id);
+        if (!item) throw new HttpError(404, 'ENTRY_NOT_FOUND', 'Not found');
+        return item;
+      },
+      getDownload: async (id) => {
+        const entry = bodies.get(id);
+        if (!entry) throw new HttpError(404, 'ENTRY_NOT_FOUND', 'Not found');
+        const bytes = new TextEncoder().encode(entry.body);
+        const headers = new Headers({ 'content-length': String(bytes.byteLength) });
+        if (entry.headerType) headers.set('content-type', entry.headerType);
+        return { kind: 'stream', response: new Response(bytes, { status: 200, headers }) };
+      },
+      createFolder: async () => { throw new Error('unused'); },
+      upload: async () => { throw new Error('unused'); },
+      rename: async () => { throw new Error('unused'); },
+      move: async () => { throw new Error('unused'); },
+      copy: async () => { throw new Error('unused'); },
+      remove: async () => { throw new Error('unused'); },
+    });
+
+    driverRegistry.onedrive = () => ({
+      rootId: 'od-root',
+      capabilities: new Set(['list', 'download']),
+      isWithin: async () => true,
+      resolvePath: async (segments) => {
+        if (segments[0] !== 'clip.mp4') throw new HttpError(404, 'ENTRY_NOT_FOUND', 'Not found');
+        return [
+          { id: 'od-root', parentId: null, name: 'OD', kind: 'folder', size: null, contentType: null, modifiedAt: null, etag: null },
+          { id: 'od-clip', parentId: 'od-root', name: 'clip.mp4', kind: 'file', size: 100, contentType: 'video/mp4', modifiedAt: null, etag: null },
+        ];
+      },
+      list: async () => ({ items: [], nextCursor: null }),
+      stat: async (id) => id === 'od-root'
+        ? { id: 'od-root', parentId: null, name: 'OD', kind: 'folder', size: null, contentType: null, modifiedAt: null, etag: null }
+        : { id: 'od-clip', parentId: 'od-root', name: 'clip.mp4', kind: 'file', size: 100, contentType: 'video/mp4', modifiedAt: null, etag: null },
+      getDownload: async () => ({ kind: 'redirect', url: 'https://onedrive-cdn.example/clip.mp4?sig=1' }),
+      createFolder: async () => { throw new Error('unused'); },
+      upload: async () => { throw new Error('unused'); },
+      rename: async () => { throw new Error('unused'); },
+      move: async () => { throw new Error('unused'); },
+      copy: async () => { throw new Error('unused'); },
+      remove: async () => { throw new Error('unused'); },
+    });
+
+    const getRawUrl = async (path: string) => {
+      const res = await SELF.fetch(`${origin}/api/fs/get`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path }),
+      });
+      return ((await res.json()) as { data: { raw_url: string } }).data.raw_url;
+    };
+
+    const pdfUrl = await getRawUrl('/preview-s3/manual.pdf');
+    const preflight = await SELF.fetch(pdfUrl, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://openlist.example',
+        'access-control-request-method': 'GET',
+        'access-control-request-headers': 'range',
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('*');
+    expect(preflight.headers.get('access-control-allow-headers')).toContain('Range');
+    expect(preflight.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+
+    const pdfRes = await SELF.fetch(pdfUrl);
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers.get('content-type')).toBe('application/pdf');
+    expect(pdfRes.headers.get('content-disposition')).toMatch(/^inline;/);
+    expect(pdfRes.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(pdfRes.headers.get('access-control-allow-origin')).toBe('*');
+    expect(pdfRes.headers.get('content-security-policy')).toBe("sandbox; default-src 'none'");
+    expect(pdfRes.headers.get('x-frame-options')).toBeNull();
+
+    const mkvRes = await SELF.fetch(await getRawUrl('/preview-s3/movie.mkv'));
+    expect(mkvRes.status).toBe(200);
+    expect(mkvRes.headers.get('content-type')).toBe('video/x-matroska');
+    expect(mkvRes.headers.get('content-disposition')).toMatch(/^inline;/);
+
+    const mdRes = await SELF.fetch(await getRawUrl('/preview-s3/notes.md'));
+    expect(mdRes.status).toBe(200);
+    expect(mdRes.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    await expect(mdRes.text()).resolves.toHaveLength(600 * 1024);
+
+    const redirectRes = await SELF.fetch(await getRawUrl('/preview-redirect/clip.mp4'), { redirect: 'manual' });
+    expect(redirectRes.status).toBe(302);
+    expect(redirectRes.headers.get('location')).toBe('https://onedrive-cdn.example/clip.mp4?sig=1');
+    expect(redirectRes.headers.get('access-control-allow-origin')).toBe('*');
+    expect(redirectRes.headers.get('access-control-expose-headers')).toBe('Location');
+    expect(redirectRes.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
   });
 });

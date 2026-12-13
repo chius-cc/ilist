@@ -6,7 +6,7 @@ import { withApplicationSecurityHeaders } from './response-security';
 import { handleAdminEntryRoutes } from './routes/admin-entries';
 import { handleLogin, handleLogout, type RouteRequestOptions } from './routes/auth';
 import { handleFile, handleFilesystem } from './routes/fs';
-import { handleOpenListRoutes } from './routes/openlist';
+import { handleOpenListRawFile, handleOpenListRoutes, OPENLIST_RAW_PREFIX } from './routes/openlist';
 import { handleShareAdminRoutes } from './share-admin-routes';
 import { handleSharePublicRoutes } from './share-public-routes';
 import type { Env } from './types';
@@ -82,11 +82,14 @@ export async function routeRequest(
 ): Promise<Response> {
   const url = new URL(request.url);
 
-  if (request.method === 'OPTIONS') {
-    return withApplicationSecurityHeaders(noContent(JSON_HEADERS), request);
-  }
-
   try {
+    if (url.pathname.startsWith(OPENLIST_RAW_PREFIX)) {
+      return await handleOpenListRawFile(request, env, url);
+    }
+
+    if (request.method === 'OPTIONS') {
+      return withApplicationSecurityHeaders(noContent(JSON_HEADERS), request);
+    }
     if (url.pathname.startsWith('/s/')) {
       const shareResponse = await handleSharePublicRoutes(request, env, url, options.passwordAuthentication, ctx);
       return withAppropriateSecurityHeaders(withPrivateNoStore(shareResponse ?? await env.ASSETS.fetch(request)), request);
